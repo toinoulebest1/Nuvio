@@ -695,7 +695,7 @@ const TraktSettingsScreen: React.FC = () => {
           </View>
         )}
         <Text style={[styles.disclaimer, { color: isDarkMode ? currentTheme.colors.mediumEmphasis : currentTheme.colors.textMutedDark }]}>
-          This product uses the Trakt API but is not endorsed or certified by Trakt.
+          {t('trakt.disclaimer')}
         </Text>
       </ScrollView>
 
@@ -720,7 +720,7 @@ const TraktSettingsScreen: React.FC = () => {
       >
         <View style={styles.sheetHeader}>
           <Text style={[styles.sheetTitle, { color: currentTheme.colors.highEmphasis }]}>
-            Library Sync Mode
+            {t('trakt.library.mode')}
           </Text>
         </View>
         <BottomSheetScrollView contentContainerStyle={styles.sheetContent}>
