@@ -7,11 +7,7 @@ import { ArmSyncService } from './ArmSyncService';
 import { logger } from '../../utils/logger';
 import axios from 'axios';
 
-const MAPPING_PREFIX = 'mal_map_';
-const getTitleCacheKey = (title: string, type: 'movie' | 'series', season = 1) =>
-  `${MAPPING_PREFIX}${title.trim()}_${type}_${season}`;
-const getLegacyTitleCacheKey = (title: string, type: 'movie' | 'series') =>
-  `${MAPPING_PREFIX}${title.trim()}_${type}`;
+// MalSync.ts
 
 export const MalSync = {
   /**
@@ -19,23 +15,15 @@ export const MalSync = {
    */
   getMalIdFromImdb: async (imdbId: string): Promise<number | null> => {
     if (!imdbId) return null;
-    
-    // 1. Check Cache
-    const cacheKey = `${MAPPING_PREFIX}imdb_${imdbId}`;
-    const cachedId = mmkvStorage.getNumber(cacheKey);
-    if (cachedId) return cachedId;
 
-    // 2. Fetch from MAL-Sync API
+    // Fetch from MAL-Sync API
     try {
       // Ensure ID format
       const cleanId = imdbId.startsWith('tt') ? imdbId : `tt${imdbId}`;
       const response = await axios.get(`https://api.malsync.moe/mal/anime/imdb/${cleanId}`);
-      
+
       if (response.data && response.data.id) {
-        const malId = response.data.id;
-        // Save to cache
-        mmkvStorage.setNumber(cacheKey, malId);
-        return malId;
+        return response.data.id;
       }
     } catch (e) {
       // Ignore errors (404, etc.)
@@ -45,29 +33,16 @@ export const MalSync = {
 
   /**
    * Tries to find a MAL ID for a given anime title or IMDb ID.
-   * Caches the result to avoid repeated API calls.
    */
   getMalId: async (title: string, type: 'movie' | 'series' = 'series', year?: number, season?: number, imdbId?: string, episode: number = 1, releaseDate?: string, dayIndex?: number, tmdbId?: number): Promise<number | null> => {
     // Safety check: Never perform a MAL search for generic placeholders or empty strings.
-    // This prevents "cache poisoning" where a generic term matches a random anime.
     const cleanTitle = title.trim();
     const normalizedTitle = cleanTitle.toLowerCase();
     const isGenericTitle = !normalizedTitle || normalizedTitle === 'anime' || normalizedTitle === 'movie';
 
     const seasonNumber = season || 1;
-    const cacheKey = getTitleCacheKey(cleanTitle, type, seasonNumber);
-    const legacyCacheKey = getLegacyTitleCacheKey(cleanTitle, type);
-    const cachedId = mmkvStorage.getNumber(cacheKey) || mmkvStorage.getNumber(legacyCacheKey);
-    if (cachedId) {
-      // Backfill to season-aware key for future lookups.
-      if (!mmkvStorage.getNumber(cacheKey)) {
-        mmkvStorage.setNumber(cacheKey, cachedId);
-      }
-      return cachedId;
-    }
 
     if (isGenericTitle && !imdbId && !tmdbId) return null;
-
     // 1. Try TMDB-based Resolution (High Accuracy)
     if (tmdbId && releaseDate) {
         try {
@@ -159,9 +134,7 @@ export const MalSync = {
             }
         }
 
-        // Save to cache
-        mmkvStorage.setNumber(cacheKey, bestMatch.id);
-        mmkvStorage.setNumber(legacyCacheKey, bestMatch.id);
+        // Return best match directly
         return bestMatch.id;
       }
     } catch (e) {
@@ -194,11 +167,11 @@ export const MalSync = {
           return;
       }
 
-      let malId: number | null = providedMalId || null;
+      let malId: number | null = null;
       let finalEpisodeNumber = episodeNumber;
 
-      // Strategy 1: TMDB-based Resolution (High Accuracy for Specials)
-      if (!malId && tmdbId && releaseDate) {
+      // Strategy 1: TMDB-based Resolution (High Accuracy for Specials/Seasons)
+      if (tmdbId && releaseDate) {
           const tmdbResult = await ArmSyncService.resolveByTmdb(tmdbId, releaseDate, dayIndex);
           if (tmdbResult) {
               malId = tmdbResult.malId;
@@ -296,11 +269,11 @@ export const MalSync = {
     try {
       if (!MalAuth.isAuthenticated()) return;
 
-      let malId: number | null = providedMalId || null;
+      let malId: number | null = null;
       let finalEpisodeNumber = episodeNumber;
 
       // Resolve ID using same strategies as scrobbling
-      if (!malId && tmdbId && releaseDate) {
+      if (tmdbId && releaseDate) {
           const tmdbResult = await ArmSyncService.resolveByTmdb(tmdbId, releaseDate, dayIndex);
           if (tmdbResult) {
               malId = tmdbResult.malId;
@@ -410,13 +383,10 @@ export const MalSync = {
           }
           
           for (const item of allItems) {
-              const type = item.node.media_type === 'movie' ? 'movie' : 'series';
-              const title = item.node.title.trim();
-              mmkvStorage.setNumber(getTitleCacheKey(title, type, 1), item.node.id);
-              // Keep legacy key for backwards compatibility with old cache readers.
-              mmkvStorage.setNumber(getLegacyTitleCacheKey(title, type), item.node.id);
+              // No longer populating mapping cache here to prevent season mismatches.
+              // Logic is now real-time based on air dates.
           }
-          console.log(`[MalSync] Synced ${allItems.length} items to mapping cache.`);
+          console.log(`[MalSync] Synced ${allItems.length} items from MAL.`);
           
           // If auto-sync to library is enabled, also add 'watching' items to Nuvio Library
           if (mmkvStorage.getBoolean('mal_auto_sync_to_library') ?? false) {
@@ -475,25 +445,9 @@ export const MalSync = {
   },
 
   /**
-   * Manually map an ID if auto-detection fails
-   */
-  setMapping: (title: string, malId: number, type: 'movie' | 'series' = 'series', season: number = 1) => {
-      const cleanTitle = title.trim();
-      mmkvStorage.setNumber(getTitleCacheKey(cleanTitle, type, season), malId);
-      // Keep legacy key for compatibility.
-      mmkvStorage.setNumber(getLegacyTitleCacheKey(cleanTitle, type), malId);
-  },
-
-  /**
    * Get external IDs (IMDb, etc.) and season info from a MAL ID using MalSync API
    */
   getIdsFromMalId: async (malId: number): Promise<{ imdbId: string | null; season: number }> => {
-      const cacheKey = `mal_ext_ids_v2_${malId}`;
-      const cached = mmkvStorage.getString(cacheKey);
-      if (cached) {
-          return JSON.parse(cached);
-      }
-
       try {
           const response = await axios.get(`https://api.malsync.moe/mal/anime/${malId}`);
           const data = response.data;
@@ -509,9 +463,7 @@ export const MalSync = {
               }
           }
 
-          const result = { imdbId, season };
-          mmkvStorage.setString(cacheKey, JSON.stringify(result));
-          return result;
+          return { imdbId, season };
       } catch (e) {
           console.error('[MalSync] Failed to fetch external IDs:', e);
       }
